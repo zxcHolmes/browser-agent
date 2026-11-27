@@ -18,6 +18,39 @@ Most browser automation tools (Playwright, Puppeteer) launch a **fresh, sterile 
 
 ---
 
+## For AI Agents (Setup & Operating Guide)
+
+If you are an AI coding agent operating Chrome through this repository, follow this workflow:
+
+1. **First-time Chrome extension setup (user step)**
+   If the extension is not installed in Chrome yet, ask the user to:
+   - Open `chrome://extensions/` and enable **Developer mode**
+   - Click **Load unpacked** and select this repository's `chrome-extension/` directory
+   - Open extension **Settings → Browser Agent Proxy**, confirm the port (default `12345`), and click **Connect**
+
+2. **Start the Go proxy bridge and wait for the extension**
+   Before running any browser commands, check whether the proxy is up and connected to the extension:
+   ```bash
+   curl -sS http://127.0.0.1:12345/api/capabilities
+   ```
+   If the server is not running, start the Go bridge in the background from `browser-agent-proxy/`:
+   ```bash
+   cd browser-agent-proxy && go run .   # or: make run
+   ```
+   Then wait a few seconds and poll `GET /api/capabilities` until it returns `"success": true` with the loaded `implementationRevision` and `actions` list.
+
+3. **Use, maintain, and grow the platform CLIs (`cli/`)**
+   - Check the ready-made CLIs under `cli/` first (`youtube`, `twitter`, `tiktok`, `douyin`, `wechat_channels`, `medium`, `linkedin`, `facebook`, `publish_plan`, built on `cli/common/`).
+   - **Maintain broken or outdated CLIs**: if an existing CLI fails because a website changed its DOM or lacks a feature you need (for example, native scheduling), fix and update that CLI (`main.py`, `probe.js`, `README.md`, and offline `tests/`) instead of leaving it broken.
+   - **Precipitate reusable workflows**: if you build a reliable new site automation flow, turn it into a clean CLI under `cli/` following [cli/common/README.md](cli/common/README.md) (no local paths, personal accounts, or secrets).
+
+4. **Modify the Go bridge or extension when capabilities are missing**
+   - If the Go proxy or Chrome extension cannot satisfy your automation needs, you are welcome to modify them directly.
+   - **Go bridge (`browser-agent-proxy/`)**: rebuild and restart it yourself, then verify with `GET /api/capabilities`.
+   - **Chrome extension (`chrome-extension/`)**: Chrome extensions cannot reload themselves from outside; after editing extension files, **ask the user to reload the extension** on `chrome://extensions/`, then re-verify `GET /api/capabilities` before proceeding.
+
+---
+
 ## What's in this repository
 
 | Part | What it is | Docs |

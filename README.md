@@ -24,7 +24,7 @@ Most browser automation tools (Playwright, Puppeteer) launch a **fresh, sterile 
 |---|---|---|
 | **Chrome extension** (`chrome-extension/`) | The core: tab registry, `chrome.debugger` bridge, and a built-in LLM agent with chat, scheduled tasks and history | [chrome-extension/README.md](chrome-extension/README.md) |
 | **Browser Agent Proxy** (`browser-agent-proxy/`, Go, optional) | REST + WebSocket hub so external programs can drive Chrome through the extension | [API.md](API.md) |
-| **Python CLIs** (`cli/`) | `agent.py`, an LLM agent over the proxy API; `youtube/`, YouTube Studio upload/publish; `twitter/`, posts on X with text, images or video; `tiktok/`, TikTok videos posted or saved as drafts; all without API keys; `common/`, the shared client and workflow modules for site CLIs | [cli/youtube](cli/youtube/README.md), [cli/twitter](cli/twitter/README.md), [cli/tiktok](cli/tiktok/README.md), [cli/common](cli/common/README.md) |
+| **Python CLIs** (`cli/`) | `agent.py` (LLM agent over the proxy API); platform publishing CLIs without API keys: `youtube/`, `twitter/`, `tiktok/` (posts, drafts, or scheduled), `douyin/`, `wechat_channels/`, `medium/`, `linkedin/`, `facebook/`, plus `publish_plan.py` and shared modules in `common/` | [cli/youtube](cli/youtube/README.md), [cli/twitter](cli/twitter/README.md), [cli/tiktok](cli/tiktok/README.md), [cli/douyin](cli/douyin/README.md), [cli/wechat_channels](cli/wechat_channels/README.md), [cli/medium](cli/medium/README.md), [cli/linkedin](cli/linkedin/README.md), [cli/facebook](cli/facebook/README.md), [cli/PUBLISHING.md](cli/PUBLISHING.md), [cli/common](cli/common/README.md) |
 | **Agent skill** (`skills/`) | Instructions that let an AI coding agent use the proxy | [SKILL.md](skills/browser-agent-skill/SKILL.md) |
 
 ## Quick start
@@ -111,10 +111,13 @@ python3 -m cli.youtube upload --video video.mp4 --title "Title" --mode draft
 
 # A post on X with text, images or a video (standard library only)
 python3 -m cli.twitter post --text "Hello" --image photo.jpg
+
+# TikTok video posted immediately, saved as draft, or scheduled via TikTok Studio
 python3 -m cli.tiktok post --video clip.mp4 --caption "Hello" --hashtag demo --draft
+python3 -m cli.tiktok post --video clip.mp4 --caption "Hello" --schedule-at 2026-12-05T21:00:00+08:00
 ```
 
-For most interactive use the extension's built-in chat is simpler than `agent.py`. Options, recovery model and exit codes are in [cli/youtube/README.md](cli/youtube/README.md), [cli/twitter/README.md](cli/twitter/README.md) and [cli/tiktok/README.md](cli/tiktok/README.md); to build a CLI for another site, start from [cli/common/README.md](cli/common/README.md).
+For most interactive use the extension's built-in chat is simpler than `agent.py`. Options, recovery model and exit codes are in each platform's README; to build a CLI for another site, start from [cli/common/README.md](cli/common/README.md).
 
 ## Skills
 
@@ -130,7 +133,11 @@ npx skills add zxcHolmes/browser-agent
 - **[API.md](API.md)** — proxy REST API reference, semantic actions, errors, runnable examples
 - **[cli/youtube/README.md](cli/youtube/README.md)** — YouTube upload CLI
 - **[cli/twitter/README.md](cli/twitter/README.md)** — X (Twitter) posting CLI
-- **[cli/tiktok/README.md](cli/tiktok/README.md)** — TikTok posting CLI
+- **[cli/tiktok/README.md](cli/tiktok/README.md)** — TikTok posting, draft, and scheduling CLI
+- **[cli/douyin/README.md](cli/douyin/README.md)** — Douyin upload and scheduling CLI
+- **[cli/wechat_channels/README.md](cli/wechat_channels/README.md)** — WeChat Channels upload and scheduling CLI
+- **[cli/medium/README.md](cli/medium/README.md)**, **[cli/linkedin/README.md](cli/linkedin/README.md)**, **[cli/facebook/README.md](cli/facebook/README.md)** — Medium, LinkedIn, and Facebook publishing CLIs
+- **[cli/PUBLISHING.md](cli/PUBLISHING.md)** — multi-platform publication-plan runner (`cli.publish_plan`)
 - **[cli/common/README.md](cli/common/README.md)** — shared modules for site CLIs and how to add a platform
 - **[TESTING.md](TESTING.md)** — test suites and what they cover
 - **[CLAUDE.md](CLAUDE.md)** — architecture and design notes (also linked as `AGENTS.md` for AI coding agents)

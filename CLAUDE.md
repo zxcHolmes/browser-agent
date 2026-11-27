@@ -155,11 +155,13 @@ Extension → Server: { "method": "pong" }
 
 | method | params | description |
 |--------|--------|-------------|
+| `capabilities` | — | Return protocol version, implementation revision, and supported actions |
 | `tab.create` | url, active, autoClose, meta | Create a tab (`autoClose` defaults to true) |
 | `tab.list` | — | List managed tabs |
 | `tab.get` | tabId | Get single tab |
 | `tab.close` | tabId | Close a tab |
 | `tab.release` | tabId | Detach and stop managing without closing the tab |
+| `browser.action` | tabId, action, args | Run shared semantic browser action (`snapshot`, `click`, `fill`, `insert_text`, `press`, `select_option`, `set_checked`, `wait_for`, `upload_files`, `set_tab_policy`, `list_frames`, `handle_dialog`) |
 | `cdp.send` | tabId, method, params | Forward CDP command |
 
 ---
@@ -178,7 +180,8 @@ pkg/
 ├── relay/hub.go              WebSocket hub, pending-request map, RWMutex
 ├── events/store.go           In-memory event store, 3-min TTL, 30-s GC
 └── handler/
-    ├── tab.go                Tab CRUD — proxied to extension
+    ├── tab.go                Tab CRUD and release — proxied to extension
+    ├── browser.go            GET /api/capabilities, POST /api/tabs/{id}/action (semantic actions + file path validation)
     ├── cdp.go                POST /api/cdp — CDP forwarding
     ├── actions.go            /navigate, /screenshot, /eval shortcuts
     ├── events.go             GET /api/events
@@ -209,8 +212,14 @@ agent/
 | Code | HTTP | Meaning |
 |------|------|---------|
 | `EXTENSION_NOT_CONNECTED` | 503 | Extension not connected |
+| `CAPABILITIES_UNAVAILABLE` | 503 | Capability query failed or unsupported by loaded extension |
 | `METHOD_NOT_ALLOWED` | 405 | Wrong HTTP method |
 | `INVALID_REQUEST` | 400 | Malformed request body |
+| `INVALID_ACTION` | 400 | Unknown semantic browser action |
+| `INVALID_TIMEOUT` | 400 | Invalid action timeout or outer timeout shorter than wait |
+| `INVALID_UPLOAD_FILES` | 400 | Missing, relative, non-regular, or unreadable local files |
+| `BROWSER_ACTION_FAILED` | 422 | Semantic action failed (timeout, ambiguity, stale ref, or open dialog) |
+| `INVALID_EXTENSION_RESPONSE` | 502 | Malformed semantic action response |
 | `TAB_ID_REQUIRED` | 400 | Missing tabId |
 | `METHOD_REQUIRED` | 400 | Missing CDP method |
 | `INVALID_TAB_ID` | 400 | tabId is not a number |
@@ -218,6 +227,7 @@ agent/
 | `TAB_CLOSED` | 404 | Tab was closed during CDP execution |
 | `CREATE_TAB_FAILED` | 500 | Tab creation error |
 | `CLOSE_TAB_FAILED` | 500 | Tab close error |
+| `RELEASE_TAB_FAILED` | 500 | Tab release error |
 | `LIST_TABS_FAILED` | 500 | Tab list error |
 | `GET_TAB_FAILED` | 500 | Tab get error |
 | `CDP_COMMAND_FAILED` | 500 | CDP command error |
@@ -305,11 +315,15 @@ The extension service worker is single-threaded — all commands execute seriall
 - **[cli/agent.py](./cli/agent.py)** — Legacy Python CLI agent
 - **[cli/youtube/README.md](./cli/youtube/README.md)** — YouTube upload CLI (`python3 -m cli.youtube`)
 - **[cli/twitter/README.md](./cli/twitter/README.md)** — X (Twitter) posting CLI (`python3 -m cli.twitter`)
-- **[cli/tiktok/README.md](./cli/tiktok/README.md)** — TikTok posting CLI, posts or drafts (`python3 -m cli.tiktok`)
-- **[cli/common/README.md](./cli/common/README.md)** — Shared modules for site CLIs (`browser_client`, `automation`, `media`, `page_workflow`, `assets/dom_helpers.js`) and how to add a platform
+- **[cli/tiktok/README.md](./cli/tiktok/README.md)** — TikTok posting, draft, and scheduling CLI (`python3 -m cli.tiktok`, supports `--schedule-at`)
+- **[cli/douyin/README.md](./cli/douyin/README.md)** — Douyin upload and scheduling CLI (`python3 -m cli.douyin`)
+- **[cli/wechat_channels/README.md](./cli/wechat_channels/README.md)** — WeChat Channels upload and scheduling CLI (`python3 -m cli.wechat_channels`)
+- **[cli/medium/README.md](./cli/medium/README.md)**, **[cli/linkedin/README.md](./cli/linkedin/README.md)**, **[cli/facebook/README.md](./cli/facebook/README.md)** — Medium, LinkedIn, and Facebook publishing CLIs
+- **[cli/PUBLISHING.md](./cli/PUBLISHING.md)** — Multi-platform publication-plan runner (`python3 -m cli.publish_plan`)
+- **[cli/common/README.md](./cli/common/README.md)** — Shared modules for site CLIs (`browser_client`, `automation`, `media`, `page_workflow`, `scheduling`, `publications`, `web_publishing`, `assets/dom_helpers.js`) and how to add a platform
 - **[TESTING.md](./TESTING.md)** — Test suites and how to run them
 
 ---
 
-**Last Updated**: 2026-04-16
-**Version**: 3.2 (full English, events[] persisted, messages[] evicted from memory post-turn)
+**Last Updated**: 2026-11-27
+**Extension / Protocol**: 2.1.7 (protocol v2, implementation revision 11)

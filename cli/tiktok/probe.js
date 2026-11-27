@@ -51,6 +51,17 @@
     const aigcInput=aigc?.querySelector('input[type="checkbox"]');
     const post=box('post_video_button');
     const draft=box('save_draft_button');
+    const postNowRadio=document.querySelector('input[type="radio"][value="post_now"]');
+    const scheduleRadio=document.querySelector('input[type="radio"][value="schedule"]');
+    const tuxInputs=[...document.querySelectorAll('input.TUXTextInputCore-input,input[readonly]')].filter(visible);
+    const dateInput=tuxInputs.find(i=>/^\d{4}-\d{2}-\d{2}$/.test((i.value||'').trim()));
+    const timeInput=tuxInputs.find(i=>/^\d{2}:\d{2}$/.test((i.value||'').trim()));
+    const calWrap=[...document.querySelectorAll('.calendar-wrapper')].find(visible);
+    const calArrows=calWrap?[...calWrap.querySelectorAll('.arrow')]:[];
+    const calDays=calWrap?[...calWrap.querySelectorAll('.day')].map((d,idx)=>({
+      index:idx,text:clean(d.innerText),valid:d.classList.contains('valid'),selected:d.classList.contains('selected')||d.classList.contains('current')
+    })):[];
+    const tpOpen=[...document.querySelectorAll('.tiktok-timepicker-left')].some(visible);
     // The upload card's state is a class on .info-status (e.g. success); .info-progress is its bar.
     const state=status?.querySelector('.info-status');
     const stateClass=state?[...state.classList].filter(c=>c!=='info-status'&&!/^jsx-/.test(c)):[];
@@ -75,6 +86,16 @@
         toggle:named(advanced.querySelector('.more-btn'),`${e2e('advanced_settings_container')} .more-btn`)}:null,
       aigc:aigcInput?{checked:aigcInput.checked,disabled:aigcInput.disabled,
         toggle:named(aigc.querySelector('.Switch__content'),`${e2e('aigc_container')} .Switch__content`)}:null,
+      schedule:(postNowRadio||scheduleRadio)?{
+        postNow:postNowRadio?{checked:postNowRadio.checked,target:'input[type="radio"][value="post_now"]'}:null,
+        scheduleRadio:scheduleRadio?{checked:scheduleRadio.checked,target:'input[type="radio"][value="schedule"]'}:null,
+        dateInput:dateInput?{value:dateInput.value.trim(),target:locate(dateInput).selector}:null,
+        timeInput:timeInput?{value:timeInput.value.trim(),target:locate(timeInput).selector}:null,
+        calendar:calWrap?{title:clean(calWrap.querySelector('.title-wrapper')?.innerText||''),
+          prevArrow:calArrows[0]?locate(calArrows[0]).selector:null,
+          nextArrow:calArrows[1]?locate(calArrows[1]).selector:null,days:calDays}:null,
+        timepicker:{open:tpOpen}
+      }:null,
       post:post?{...control(post),enabled:post.getAttribute('aria-disabled')!=='true'&&post.getAttribute('data-disabled')!=='true'&&!post.disabled,
         loading:post.getAttribute('data-loading')==='true'}:null,
       draft:draft?{...control(draft),enabled:draft.getAttribute('aria-disabled')!=='true'&&draft.getAttribute('data-disabled')!=='true'&&!draft.disabled,
@@ -91,8 +112,14 @@
     return {id:m[3],author:m[1],kind:m[2],text:a.innerText.trim(),privacy:privacy?clean(privacy.innerText):null,
       row:clean(row?.innerText||'').slice(0,300)};
   }).filter(Boolean);
-  const content=/^\/tiktokstudio\/content/.test(path)&&new URLSearchParams(location.search).get('tab')!=='draft'?{ready:posts.length>0||!!document.querySelector('[data-tt^="components_PostTable"]'),
-    empty:!posts.length&&!!document.querySelector('[data-tt*="Empty" i],[class*="empty" i]')}:null;
+  // Scheduled posts in the content table have no public /video/<id> link yet.
+  const scheduledPosts=[...document.querySelectorAll('[data-tt="components_RowLayout_FlexRow"]')].filter(r=>!r.querySelector('a[href*="/video/"],a[href*="/photo/"]')).map(r=>{
+    const titleEl=r.querySelector('[data-tt*="Title"],[data-tt*="TruncateText"],[class*="title" i]');
+    const rowText=clean(r.innerText).slice(0,400);
+    return {text:titleEl?clean(titleEl.innerText):rowText,row:rowText};
+  }).filter(p=>p.row);
+  const content=/^\/tiktokstudio\/content/.test(path)&&new URLSearchParams(location.search).get('tab')!=='draft'?{ready:posts.length>0||scheduledPosts.length>0||!!document.querySelector('[data-tt^="components_PostTable"]'),
+    empty:!posts.length&&!scheduledPosts.length&&!!document.querySelector('[data-tt*="Empty" i],[class*="empty" i]')}:null;
 
   // Drafts (content?tab=draft) have no links or ids; each row shows its caption.
   const drafts=[...document.querySelectorAll('[data-tt="components_DraftRowLayout_FlexRow"]')]
@@ -115,7 +142,7 @@
     loginRequired:!handle&&(/^\/(login|signup)\b/.test(path)||
       !!document.querySelector('[data-e2e="top-login-button"],[data-e2e="login-button"],form[action*="login"]')),
     challenge:[...document.querySelectorAll('[id*="captcha" i],[class*="captcha" i],iframe[src*="captcha" i]')].some(visible),
-    tour,modals,upload,content,posts,draftList,drafts,alerts,
+    tour,modals,upload,content,posts,scheduledPosts,draftList,drafts,alerts,
     preview:body.slice(0,300)
   };
 })()

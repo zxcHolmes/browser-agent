@@ -26,6 +26,7 @@ from ..common.browser_client import APIError, BASE, BrowserClient, TransportErro
 from ..common.automation import AutomationError, FileLock, TaskState, claim_key
 from ..common.media import fingerprint, log, read_text
 from ..common.page_workflow import PageWorkflow, MemoryState, comparable_text, same_published_text
+from ..common.scheduling import display_time, schedule_time
 
 PROBE = load_probe(Path(__file__).parent / 'probe.js')
 SITE = 'https://www.tiktok.com'
@@ -43,10 +44,43 @@ MAX_CAPTION = 4000
 # privacy_level values of TikTok's visibility options (data-value on each option).
 VISIBILITY = {'everyone': '0', 'friends': '2', 'private': '1'}
 HASHTAG_RE = re.compile(r'(#\w+)')
+SCHEDULE_MIN_LEAD = 15 * 60
+SCHEDULE_MAX_DAYS = 30
+MONTH_NAMES = {
+    '一月': 1, '二月': 2, '三月': 3, '四月': 4, '五月': 5, '六月': 6,
+    '七月': 7, '八月': 8, '九月': 9, '十月': 10, '十一月': 11, '十二月': 12,
+    'january': 1, 'february': 2, 'march': 3, 'april': 4, 'may': 5, 'june': 6,
+    'july': 7, 'august': 8, 'september': 9, 'october': 10, 'november': 11, 'december': 12,
+    'jan': 1, 'feb': 2, 'mar': 3, 'apr': 4, 'jun': 6, 'jul': 7, 'aug': 8, 'sep': 9, 'oct': 10, 'nov': 11, 'dec': 12,
+}
 
 
 # ---------------------------------------------------------------------------
 # Local checks (before the browser is touched)
+
+def parse_tiktok_schedule(value, *, now=None):
+    """Validate a TikTok Studio schedule time (15 min to 30 days ahead, 5-min steps)."""
+    date = schedule_time(value, now=now, min_lead=SCHEDULE_MIN_LEAD, max_days=SCHEDULE_MAX_DAYS)
+    if date is not None and date.minute % 5 != 0:
+        raise AutomationError('INVALID_SCHEDULE',
+                              f'Invalid --schedule-at: TikTok minutes must be a multiple of 5 (got :{date.minute:02d})',
+                              exit_code=2)
+    return date
+
+
+def parse_calendar_header(title):
+    """Parse (year, month) from TikTok Studio's calendar header (e.g. '十二月 / 2026' or 'December / 2026')."""
+    text = (title or '').replace('\xa0', ' ').strip()
+    year_m = re.search(r'(20\d{2})', text)
+    if not year_m:
+        return None
+    year = int(year_m.group(1))
+    lower = text.lower()
+    for name, num in sorted(MONTH_NAMES.items(), key=lambda kv: -len(kv[0])):
+        if name in lower:
+            return (year, num)
+    m_num = re.search(r'\b(1[0-2]|0?[1-9])\b', text.replace(year_m.group(1), ''))
+    return (year, int(m_num.group(1))) if m_num else None
 
 def build_caption(text, hashtags):
     """The caption as it will be typed: the text, then any --hashtag tags."""
@@ -350,6 +384,97 @@ class TikTokWorkflow(PageWorkflow):
         self.poll(lambda p: not p.get('modals') and is_set(p), self.config['step_timeout'],
                   'AI_LABEL_NOT_SET', 'The AI-generated label did not change')
 
+    def set_schedule(self):
+        """Enable TikTok Studio scheduling and pick the exact target date and time."""
+        wanted = self.config.get('schedule_at')
+        probe = self.clear_tour()
+        sched = self.form(probe).get('schedule') or {}
+        if not wanted:
+            if (sched.get('scheduleRadio') or {}).get('checked') and sched.get('postNow'):
+                self.mutate('pick_post_now', 'click', target=sched['postNow']['target'])
+            return
+        dt = parse_tiktok_schedule(wanted)
+        target_date = dt.strftime('%Y-%m-%d')
+        target_time = dt.strftime('%H:%M')
+        self.phase('schedule', f'Scheduling publication for {display_time(wanted)}')
+        radio = sched.get('scheduleRadio')
+        if not radio:
+            raise AutomationError('SCHEDULE_UNAVAILABLE', 'The TikTok Studio schedule radio button is missing', exit_code=4)
+        if not radio.get('checked'):
+            self.mutate('enable_schedule', 'click', target=radio['target'])
+            # First time scheduling on an account, TikTok asks permission to save the video on its servers.
+            probe = self.poll(lambda p: p.get('modals') or (self.form(p).get('schedule') or {}).get('dateInput'),
+                              self.config['step_timeout'], 'SCHEDULE_UNAVAILABLE', 'Schedule date/time inputs did not appear')
+            if probe.get('modals'):
+                modal = probe['modals'][0]
+                if not modal.get('primary'):
+                    self.refuse_modal(probe, 'while enabling scheduling')
+                self.mutate('allow_schedule', 'click', target=modal['primary']['target'])
+        probe = self.poll(lambda p: not p.get('modals')
+                          and (self.form(p).get('schedule') or {}).get('dateInput')
+                          and (self.form(p).get('schedule') or {}).get('timeInput'),
+                          self.config['step_timeout'], 'SCHEDULE_UNAVAILABLE', 'Schedule date/time inputs did not appear')
+
+        # 1. Pick date via the calendar popover
+        sched = self.form(probe)['schedule']
+        if sched['dateInput']['value'] != target_date:
+            self.mutate('open_date_picker', 'click', target=sched['dateInput']['target'])
+            probe = self.poll(lambda p: (self.form(p).get('schedule') or {}).get('calendar'),
+                              self.config['step_timeout'], 'SCHEDULE_UNAVAILABLE', 'TikTok calendar popup did not open')
+            for _ in range(4):
+                cal = (self.form(probe).get('schedule') or {}).get('calendar') or {}
+                ym = parse_calendar_header(cal.get('title'))
+                if ym == (dt.year, dt.month):
+                    break
+                arrow = cal.get('nextArrow') if (ym is None or ym < (dt.year, dt.month)) else cal.get('prevArrow')
+                if not arrow:
+                    raise AutomationError('SCHEDULE_UNAVAILABLE', f"Cannot navigate calendar to {dt.year}-{dt.month:02d}", exit_code=4)
+                self.mutate('calendar_step_month', 'click', target=arrow)
+                self.sleep(0.4)
+                probe = self.probe()
+            cal = (self.form(probe).get('schedule') or {}).get('calendar') or {}
+            days = cal.get('days') or []
+            first_one = next((i for i, d in enumerate(days) if d['text'] == '1'), 0)
+            end_idx = next((i for i in range(first_one + 20, len(days)) if days[i]['text'] == '1'), len(days))
+            day_str = str(dt.day)
+            match = next((d for d in days[first_one:end_idx] if d['text'] == day_str and d.get('valid')), None)
+            if not match:
+                raise AutomationError('SCHEDULE_DATE_UNAVAILABLE', f'Date {target_date} is not selectable in TikTok calendar', exit_code=4)
+            self.client.evaluate(self.tab_id,
+                                 f"(() => {{ const el = document.querySelectorAll('.calendar-wrapper .day')[{match['index']}];"
+                                 f" if (!el) return false; el.click(); return true; }})()")
+            self.poll(lambda p: ((self.form(p).get('schedule') or {}).get('dateInput') or {}).get('value') == target_date,
+                      self.config['step_timeout'], 'SCHEDULE_MISMATCH', f'Date input did not change to {target_date}')
+
+        # 2. Pick time via the 5-minute scroll timepicker
+        probe = self.probe()
+        sched = self.form(probe)['schedule']
+        if sched['timeInput']['value'] != target_time:
+            self.mutate('open_time_picker', 'click', target=sched['timeInput']['target'])
+            self.poll(lambda p: ((self.form(p).get('schedule') or {}).get('timepicker') or {}).get('open'),
+                      self.config['step_timeout'], 'SCHEDULE_UNAVAILABLE', 'TikTok timepicker did not open')
+            hh, mm = target_time.split(':')
+            picked = self.client.evaluate(
+                self.tab_id,
+                f"(() => {{ const h = [...document.querySelectorAll('.tiktok-timepicker-left')].find(e => (e.innerText||'').trim() === '{hh}');"
+                f" const m = [...document.querySelectorAll('.tiktok-timepicker-right')].find(e => (e.innerText||'').trim() === '{mm}');"
+                f" if (!h || !m) return false; h.scrollIntoView({{block:'center'}}); h.click();"
+                f" m.scrollIntoView({{block:'center'}}); m.click(); return true; }})()",
+            )
+            if not picked:
+                raise AutomationError('SCHEDULE_TIME_UNAVAILABLE', f'Time {target_time} was not found in TikTok timepicker', exit_code=4)
+            self.poll(lambda p: ((self.form(p).get('schedule') or {}).get('timeInput') or {}).get('value') == target_time,
+                      self.config['step_timeout'], 'SCHEDULE_MISMATCH', f'Time input did not change to {target_time}')
+            # Dismiss the timepicker popover cleanly
+            self.mutate('close_time_picker', 'press', key='Escape')
+
+        probe = self.probe()
+        sched = self.form(probe).get('schedule') or {}
+        if not (sched.get('scheduleRadio') or {}).get('checked') \
+                or (sched.get('dateInput') or {}).get('value') != target_date \
+                or (sched.get('timeInput') or {}).get('value') != target_time:
+            raise AutomationError('SCHEDULE_MISMATCH', f'Schedule settings did not stick ({target_date} {target_time})', exit_code=4)
+
     # -- posting ----------------------------------------------------------------------
 
     def publish(self):
@@ -414,11 +539,40 @@ class TikTokWorkflow(PageWorkflow):
                                       exit_code=7, details={'drafts': drafts[:5]})
             self.sleep(self.config['poll_interval'] * 3)
 
+    def verify_scheduled(self):
+        """Find the scheduled post in TikTok Studio's content list (scheduled rows have no public video id yet)."""
+        wanted = self.config['schedule_at']
+        self.phase('verify', 'Verifying the scheduled post in the content list')
+        deadline = self.clock() + self.config.get('verify_timeout', 180)
+        caption = self.config['caption']
+        while True:
+            probe = self.open_page(CONTENT_URL, lambda p: (p.get('content') or {}).get('ready'),
+                                   'CONTENT_NOT_READY', 'The TikTok Studio content list did not load')
+            rows = probe.get('scheduledPosts', [])
+            found = [r for r in rows if same_published_text(r['text'], caption) or same_published_text(r['row'], caption)] \
+                if comparable_text(caption) else rows[:1]
+            if found:
+                self.state.save(phase='scheduled', status='completed', scheduled_at=wanted,
+                                post_url=CONTENT_URL, evidence={'scheduled': found[0]})
+                return
+            posts = [p for p in probe.get('posts', []) if same_published_text(p['text'], caption)] if comparable_text(caption) else []
+            if posts:
+                p = posts[0]
+                self.state.save(phase='scheduled', status='completed', scheduled_at=wanted,
+                                post_id=p['id'], post_url=f"{SITE}/@{p['author']}/{p['kind']}/{p['id']}", evidence={'post': p})
+                return
+            if self.clock() >= deadline:
+                raise AutomationError('POST_UNVERIFIED', 'The scheduled post could not be found in the content list; check it by hand',
+                                      exit_code=7, details={'scheduledPosts': rows[:5]})
+            self.sleep(self.config['poll_interval'] * 3)
+
     def verify_posted(self):
         """Find the post in TikTok Studio's content list: the newest own post
         created since the attempt whose caption matches."""
         if self.config.get('draft'):
             return self.verify_draft()
+        if self.config.get('schedule_at'):
+            return self.verify_scheduled()
         self.phase('verify', 'Verifying the post in the content list')
         since = self.state.data.get('post_intent_at', 0) - 120
         deadline = self.clock() + self.config.get('verify_timeout', 180)
@@ -454,6 +608,7 @@ class TikTokWorkflow(PageWorkflow):
         self.write_caption()
         self.set_visibility()
         self.set_ai_label()
+        self.set_schedule()
         self.verify_caption()  # settings must not have touched it
         self.publish()
 
@@ -500,6 +655,8 @@ def parser_for_cli():
     post.add_argument('--visibility', choices=sorted(VISIBILITY), default='everyone', help='who can watch (default everyone)')
     post.add_argument('--ai-generated', action='store_true', help='label the video as AI-generated (TikTok\'s "AI-generated content" setting); off when omitted')
     post.add_argument('--draft', action='store_true', help='save as a draft instead of posting (finish and post it later yourself)')
+    post.add_argument('--schedule-at', metavar='ISO_TIME',
+                      help='schedule publication via TikTok Studio (15 min to 30 days ahead, 5-min increments, e.g. 2026-12-05T21:00:00+08:00)')
     post.add_argument('--account', help='expected signed-in handle (without @); refuse to post from another account')
     post.add_argument('--allow-duplicate', action='store_true', help='post even if a recent post has the same caption or this video was posted before')
     post.add_argument('--duplicate-window', type=int, default=20, help='how many recent posts the duplicate check reads (default 20)')
@@ -550,7 +707,11 @@ def prepare_post(args):
     state_path = args.state_file.expanduser().resolve() if args.state_file else root / job_id / 'state.json'
     if state_path.exists():
         raise AutomationError('STATE_EXISTS', 'The state file already exists; use resume or another path', exit_code=2)
+    scheduled = parse_tiktok_schedule(getattr(args, 'schedule_at', None))
+    if scheduled and args.draft:
+        raise AutomationError('INVALID_SCHEDULE', '--draft cannot be combined with --schedule-at', exit_code=2)
     config = {'caption': caption, 'video': video, 'visibility': args.visibility, 'ai_generated': args.ai_generated, 'draft': args.draft,
+              'schedule_at': scheduled.isoformat() if scheduled else None,
               'account': (args.account or '').lstrip('@') or None, 'allow_duplicate': args.allow_duplicate,
               'duplicate_window': args.duplicate_window, 'upload_timeout': args.upload_timeout,
               'step_timeout': args.step_timeout, 'poll_interval': args.poll_interval, 'state_dir': str(root)}
@@ -563,6 +724,7 @@ def summarize(state, *, error=None):
     result = {'success': error is None and data.get('status') == 'completed', 'status': data.get('status'),
               'stage': data.get('phase'), 'job_id': data.get('job_id'), 'account': data.get('account'),
               'post_id': data.get('post_id'), 'post_url': data.get('post_url'),
+              'scheduled_at': data.get('scheduled_at') or (data.get('config') or {}).get('schedule_at'),
               'state_file': str(state.path) if state else None, 'evidence': data.get('evidence')}
     if data.get('plain_hashtags'):
         result['plain_hashtags'] = data['plain_hashtags']

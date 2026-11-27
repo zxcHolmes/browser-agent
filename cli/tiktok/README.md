@@ -29,6 +29,10 @@ python3 -m cli.tiktok post --video clip.mp4 --caption-file caption.txt
 # Save as a draft instead — finish and post it later, e.g. from the TikTok app
 python3 -m cli.tiktok post --video clip.mp4 --caption "…" --draft
 
+# Schedule publication via TikTok Studio (15 min to 30 days ahead, 5-min increments)
+python3 -m cli.tiktok post --video clip.mp4 --caption-file caption.txt \
+  --schedule-at 2026-12-05T21:00:00+08:00
+
 # Who can watch, the "AI-generated content" label, and an account check
 python3 -m cli.tiktok post --video clip.mp4 --caption "…" \
   --visibility friends --ai-generated --account my_handle
@@ -42,6 +46,7 @@ python3 -m cli.tiktok post --video clip.mp4 --caption "…" \
 | `--visibility everyone\|friends\|private` | Who can watch (default `everyone`). |
 | `--ai-generated` | Turn on TikTok's "AI-generated content" label. Without it the label is turned **off**, whatever the page started with. |
 | `--draft` | Press **Save draft** instead of **Post**. |
+| `--schedule-at ISO_TIME` | Schedule publication via TikTok Studio (15 min to 30 days ahead, 5-minute increments, e.g. `2026-12-05T21:00:00+08:00`). Cannot be combined with `--draft`. |
 | `--account HANDLE` | Refuse to run if Chrome is signed in to another account. |
 | `--allow-duplicate` | Skip both duplicate checks (below). |
 | `--duplicate-window N` | How many recent posts the duplicate check reads (default 20). |
@@ -114,6 +119,7 @@ The offline tests cover caption building and hashtag picking, argument validatio
 
 ## Known limits
 
-- One video per post. Photo posts, scheduling, covers, location, music, mentions, comment / duet / stitch permissions and the content disclosure setting are left at TikTok's defaults.
+- One video per post. Photo posts, covers, location, music, mentions, comment / duet / stitch permissions and the content disclosure setting are left at TikTok's defaults.
+- Scheduling supports TikTok Studio's native 15-minute to 30-day window in 5-minute steps, including the one-time server-save consent prompt and cross-month calendar navigation.
 - The duplicate check compares captions; a post with an empty caption is only covered by the local index.
 - Verified against TikTok Studio with a Simplified Chinese UI: a draft and a public post (with hashtags, the AI label and the "post anyway?" dialog), the duplicate check against drafts, and `recent`.

@@ -1,4 +1,5 @@
 """Offline tests for the TikTok CLI: no browser, the client is mocked."""
+from datetime import datetime, timedelta
 from pathlib import Path
 import tempfile
 import unittest
@@ -6,8 +7,9 @@ from unittest.mock import Mock
 
 from cli.common.automation import AutomationError
 from cli.common.browser_client import APIError
-from cli.tiktok.main import (TikTokWorkflow, build_caption, caption_segments, load_state, parser_for_cli, post_time,
-                             prepare_post)
+from cli.common.scheduling import ZONE
+from cli.tiktok.main import (TikTokWorkflow, build_caption, caption_segments, load_state, parse_calendar_header,
+                             parse_tiktok_schedule, parser_for_cli, post_time, prepare_post)
 
 
 def form(**overrides):
@@ -279,6 +281,92 @@ class SharedWorkflowTests(Fixture):
         w.navigate('https://example.com')
         w.client.navigate.side_effect = APIError(502, 'NAVIGATION_FAILED', 'net::ERR_TUNNEL_CONNECTION_FAILED')
         self.assert_code('NAVIGATION_FAILED', lambda: w.navigate('https://example.com'))
+
+
+class ScheduleTests(Fixture):
+    def test_schedule_validation(self):
+        base = datetime(2026, 11, 27, 16, 0, tzinfo=ZONE)
+        dt = parse_tiktok_schedule('2026-12-05T21:00:00+08:00', now=base)
+        self.assertEqual(dt.strftime('%Y-%m-%d %H:%M'), '2026-12-05 21:00')
+        self.assert_code('INVALID_SCHEDULE', lambda: parse_tiktok_schedule('2026-12-05T21:03:00+08:00', now=base))
+        self.assert_code('INVALID_SCHEDULE', lambda: parse_tiktok_schedule('2026-11-27T16:10:00+08:00', now=base))
+        self.assert_code('INVALID_SCHEDULE', lambda: parse_tiktok_schedule('2027-01-15T21:00:00+08:00', now=base))
+        soon = (datetime.now(ZONE) + timedelta(days=2)).replace(hour=21, minute=0, second=0, microsecond=0)
+        self.assert_code('INVALID_SCHEDULE', lambda: prepare_post(self.args('--draft', '--schedule-at', soon.isoformat())))
+
+    def test_calendar_header_parsing(self):
+        self.assertEqual(parse_calendar_header('十二月 / 2026'), (2026, 12))
+        self.assertEqual(parse_calendar_header('November / 2026'), (2026, 11))
+        self.assertEqual(parse_calendar_header('2026 / 03'), (2026, 3))
+
+    def test_set_schedule_handles_consent_and_cross_month_calendar(self):
+        target = (datetime.now(ZONE) + timedelta(days=5)).replace(hour=21, minute=0, second=0, microsecond=0)
+        date_str = target.strftime('%Y-%m-%d')
+        w = self.workflow('--caption', 'Hello', '--schedule-at', target.isoformat())
+        init_sched = {'postNow': {'checked': True, 'target': '#now'},
+                      'scheduleRadio': {'checked': False, 'target': '#sched'},
+                      'dateInput': None, 'timeInput': None, 'calendar': None, 'timepicker': {'open': False}}
+        consent = page(upload=form(schedule=init_sched),
+                       modals=[{'text': 'Allow saving video?', 'primary': {'target': '#allow'}, 'neutral': {'target': '#cancel'}}])
+        opened_inputs = {'postNow': {'checked': False, 'target': '#now'},
+                         'scheduleRadio': {'checked': True, 'target': '#sched'},
+                         'dateInput': {'value': '2026-11-27', 'target': '#date'},
+                         'timeInput': {'value': '16:50', 'target': '#time'},
+                         'calendar': None, 'timepicker': {'open': False}}
+        days = [{'index': i, 'text': str(i + 1), 'valid': True, 'selected': False} for i in range(31)]
+        cal_ready = {**opened_inputs, 'calendar': {'title': f'{target.year} / {target.month:02d}', 'prevArrow': '#prev', 'nextArrow': '#next', 'days': days}}
+        date_set = {**opened_inputs, 'dateInput': {'value': date_str, 'target': '#date'}, 'calendar': None}
+        tp_open = {**date_set, 'timepicker': {'open': True}}
+        done_sched = {**date_set, 'timeInput': {'value': '21:00', 'target': '#time'}, 'timepicker': {'open': False}}
+
+        state = {'stage': 0}
+
+        def evaluate(tab, expr):
+            if "querySelectorAll('.calendar-wrapper .day')" in expr:
+                state['stage'] = 4
+                return True
+            if "h.scrollIntoView" in expr:
+                state['stage'] = 6
+                return True
+            table = [
+                page(upload=form(schedule=init_sched)),
+                consent,
+                page(upload=form(schedule=opened_inputs)),
+                page(upload=form(schedule=cal_ready)),
+                page(upload=form(schedule=date_set)),
+                page(upload=form(schedule=tp_open)),
+                page(upload=form(schedule=done_sched)),
+            ]
+            return table[min(state['stage'], len(table) - 1)]
+
+        def action(tab, name, **kw):
+            if kw.get('target') == '#sched':
+                state['stage'] = 1
+            elif kw.get('target') == '#allow':
+                state['stage'] = 2
+            elif kw.get('target') == '#date':
+                state['stage'] = 3
+            elif kw.get('target') == '#time':
+                state['stage'] = 5
+            return {}
+
+        w.client.evaluate.side_effect = evaluate
+        w.client.action.side_effect = action
+        w.set_schedule()
+        clicks = [c.kwargs.get('target') for c in self.actions(w, 'click')]
+        self.assertEqual(clicks, ['#sched', '#allow', '#date', '#time'])
+
+    def test_verify_scheduled_matches_scheduled_row(self):
+        target = (datetime.now(ZONE) + timedelta(days=5)).replace(hour=21, minute=0, second=0, microsecond=0)
+        w = self.workflow('--caption', 'Hello world', '--schedule-at', target.isoformat())
+        sched_page = page(path='/tiktokstudio/content', upload=None,
+                          content={'ready': True, 'empty': False},
+                          scheduledPosts=[{'text': 'Hello world', 'row': 'Hello world 12月2日 21:00'}])
+        w.client.evaluate.return_value = sched_page
+        w.verify_posted()
+        self.assertEqual(w.state.data['phase'], 'scheduled')
+        self.assertEqual(w.state.data['status'], 'completed')
+        self.assertEqual(w.state.data['scheduled_at'], target.isoformat())
 
 
 if __name__ == '__main__':
